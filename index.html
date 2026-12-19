@@ -157,6 +157,28 @@ body {
   max-width: 400px;
 }
 
+/* ---- Vibe fixing ---- */
+.vibe-choices { display: flex; flex-direction: column; gap: 10px; margin: 6px 0 10px; }
+.vibe-choice {
+  background: var(--ink);
+  color: var(--paper);
+  border: 1px solid rgba(255,255,255,0.14);
+  border-radius: 14px;
+  padding: 14px 16px;
+  font-size: 0.95rem;
+  text-align: left;
+  cursor: pointer;
+}
+.vibe-choice small { display: block; color: var(--paper-dim); margin-top: 2px; font-size: 0.76rem; }
+.vibe-choice.current { border-color: var(--brass); box-shadow: inset 0 0 0 1px var(--brass); }
+.vibe-choice:active { background: var(--surface-raised); }
+.vibe-diag { margin: 0 0 12px; }
+.vibe-bar { display: flex; align-items: center; gap: 8px; margin-top: 5px; }
+.vibe-bar span:first-child { width: 78px; color: var(--paper-dim); }
+.vibe-bar i { display: block; height: 6px; border-radius: 3px; background: var(--brass); }
+.vibe-bar .track { flex: 1; height: 6px; border-radius: 3px; background: rgba(255,255,255,0.08); }
+.vibe-tools { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: 8px; }
+
 /* ---- Song lists ---- */
 .library {
   padding: 4px 12px 20px;
@@ -529,6 +551,10 @@ body {
 
       <div class="sec-head"><span class="eyebrow">By vibe</span></div>
       <div id="pl-vibe" class="pl-grid"></div>
+      <div id="vibe-tools" class="vibe-tools hidden">
+        <button id="reanalyze-btn" class="btn-link">Re-analyze all songs</button>
+        <button id="reset-vibe-btn" class="btn-link">Reset my corrections</button>
+      </div>
     </div>
   </section>
 
@@ -616,8 +642,28 @@ body {
     </div>
   </div>
 
+  <!-- FIX A SONG'S VIBE -->
+  <div id="vibe-modal" class="modal hidden">
+    <div class="modal-content">
+      <h2>Fix this song</h2>
+      <div id="vibe-song-name" class="song-name" style="margin-bottom:4px"></div>
+      <span id="vibe-now" class="hint"></span>
+      <div id="vibe-diag" class="hint vibe-diag"></div>
+      <div class="vibe-choices">
+        <button class="vibe-choice" data-vibe="chill">Chill<small>Relaxed, soft, background listening</small></button>
+        <button class="vibe-choice" data-vibe="mid">Mid-Tempo<small>Steady groove, not too intense</small></button>
+        <button class="vibe-choice" data-vibe="high">High Energy<small>Hard-hitting, driving, workout-ready</small></button>
+      </div>
+      <button id="vibe-auto-btn" class="btn-link">Let the app decide again</button>
+      <div class="modal-actions">
+        <button id="vibe-cancel-btn" class="btn-secondary">Close</button>
+      </div>
+    </div>
+  </div>
+
   <audio id="audio-el"></audio>
 
+<script src="classifier.js"></script>
 <script>
 const $ = (id) => document.getElementById(id);
 
@@ -646,6 +692,7 @@ const ICONS = {
   home: '<path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/>',
   list:
     '<line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/>',
+  tune: '<line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>',
   back: '<line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/>',
 };
 
@@ -797,7 +844,8 @@ function formatTime(seconds) {
   return String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
 }
 
-// ===== Audio analysis: tempo (BPM) + energy (used only for the "By vibe" playlists) =====
+// ===== Audio analysis (see classifier.js) =====
+// Decodes the file and measures loudness, brightness, punch, rhythmic busyness and tempo.
 let sharedAudioCtx = null;
 function getAudioCtx() {
   if (!sharedAudioCtx) {
@@ -807,92 +855,16 @@ function getAudioCtx() {
   return sharedAudioCtx;
 }
 
-function mixToMono(buffer) {
-  const len = buffer.length;
-  const out = new Float32Array(len);
-  for (let ch = 0; ch < buffer.numberOfChannels; ch++) {
-    const data = buffer.getChannelData(ch);
-    for (let i = 0; i < len; i++) out[i] += data[i] / buffer.numberOfChannels;
-  }
-  return out;
-}
-
-function computeRMS(data) {
-  const step = Math.max(1, Math.floor(data.length / 500000));
-  let sumSq = 0;
-  let count = 0;
-  for (let i = 0; i < data.length; i += step) {
-    sumSq += data[i] * data[i];
-    count++;
-  }
-  return count > 0 ? Math.sqrt(sumSq / count) : 0;
-}
-
-function estimateTempo(data, sampleRate) {
-  const windowSize = Math.round(sampleRate * 0.05);
-  const envelope = [];
-  for (let i = 0; i < data.length; i += windowSize) {
-    let sum = 0;
-    const end = Math.min(i + windowSize, data.length);
-    for (let j = i; j < end; j++) sum += Math.abs(data[j]);
-    envelope.push(sum / (end - i));
-  }
-  const envRate = 1 / 0.05;
-
-  const peaks = [];
-  const localWindow = 8;
-  for (let i = localWindow; i < envelope.length - localWindow; i++) {
-    let isPeak = true;
-    for (let k = -localWindow; k <= localWindow; k++) {
-      if (envelope[i + k] > envelope[i]) {
-        isPeak = false;
-        break;
-      }
-    }
-    if (isPeak) {
-      const lastPeak = peaks[peaks.length - 1];
-      if (lastPeak == null || (i - lastPeak) / envRate > 0.25) {
-        peaks.push(i);
-      }
-    }
-  }
-
-  if (peaks.length < 4) return null;
-
-  const bpmCounts = {};
-  for (let i = 1; i < peaks.length; i++) {
-    const intervalSec = (peaks[i] - peaks[i - 1]) / envRate;
-    if (intervalSec <= 0) continue;
-    let bpm = 60 / intervalSec;
-    while (bpm < 70) bpm *= 2;
-    while (bpm > 180) bpm /= 2;
-    const bucket = Math.round(bpm / 2) * 2;
-    bpmCounts[bucket] = (bpmCounts[bucket] || 0) + 1;
-  }
-
-  let bestBpm = null;
-  let bestCount = 0;
-  for (const key in bpmCounts) {
-    if (bpmCounts[key] > bestCount) {
-      bestCount = bpmCounts[key];
-      bestBpm = Number(key);
-    }
-  }
-  return bestBpm;
-}
-
 async function analyzeAudio(file) {
   try {
     const arrayBuffer = await file.arrayBuffer();
-    const ctx = getAudioCtx();
-    const audioBuffer = await ctx.decodeAudioData(arrayBuffer);
-    const data = audioBuffer.numberOfChannels > 1 ? mixToMono(audioBuffer) : audioBuffer.getChannelData(0);
-    const energy = computeRMS(data);
-    const tempo = estimateTempo(data, audioBuffer.sampleRate);
-    return { tempo: tempo, energy: energy };
+    const audioBuffer = await getAudioCtx().decodeAudioData(arrayBuffer);
+    const feat = await VibeClassifier.analyze(audioBuffer);
+    if (!feat) return { feat: null };
+    return { feat: feat };
   } catch (err) {
     console.warn('Audio analysis failed', err);
-    return { tempo: null, energy: null };
+    return { feat: null };
   }
 }
 
@@ -923,13 +895,15 @@ async function runAnalysisQueue() {
     const id = analysisQueue.shift();
     updateAnalysisStatus(true, analysisQueue.length + 1);
     const first = songs.find((s) => s.id === id);
-    if (!first || first.energy != null) continue;
+    if (!first || first.analysisVer === VibeClassifier.VERSION) continue;
     const result = await analyzeAudio(first.file);
     // Re-find after the await: the library may have been reloaded meanwhile.
     const target = songs.find((s) => s.id === id);
     if (!target) continue;
-    target.tempo = result.tempo;
-    target.energy = result.energy;
+    target.feat = result.feat;
+    target.analysisVer = VibeClassifier.VERSION;
+    target.tempo = result.feat && result.feat.bpm ? Math.round(result.feat.bpm) : null;
+    target.energy = result.feat ? Math.round(VibeClassifier.scoreOf(result.feat, vibeCalib)) : null;
     await dbPut('songs', target);
   }
   analyzing = false;
@@ -938,32 +912,73 @@ async function runAnalysisQueue() {
 }
 
 // ===== Auto playlists =====
-// "By vibe": grouped by tempo + energy bands relative to YOUR library.
+// Learned tuning from "Fix this song" lives in localStorage (small, per device).
+const CALIB_KEY = 'myMusicVibeCalib';
+function loadCalib() {
+  try {
+    const raw = localStorage.getItem(CALIB_KEY);
+    if (raw) {
+      const c = JSON.parse(raw);
+      if (c && Array.isArray(c.w) && c.w.length === 5 && typeof c.t1 === 'number' && typeof c.t2 === 'number') return c;
+    }
+  } catch (e) { /* ignore */ }
+  return VibeClassifier.defaultCalib();
+}
+function saveCalib(c) {
+  try {
+    if (c) localStorage.setItem(CALIB_KEY, JSON.stringify(c));
+    else localStorage.removeItem(CALIB_KEY);
+  } catch (e) { /* ignore */ }
+}
+let vibeCalib = loadCalib();
+
+const VIBE_KEYS = ['chill', 'mid', 'high'];
+const VIBE_TITLES = { chill: 'Chill', mid: 'Mid-Tempo', high: 'High Energy' };
+
+// Which band a song belongs to: your correction wins, otherwise the classifier decides.
+function vibeOf(s) {
+  if (s.vibeOverride && VIBE_KEYS.indexOf(s.vibeOverride) !== -1) return s.vibeOverride;
+  if (!s.feat) return null;
+  return VIBE_KEYS[VibeClassifier.classify(s.feat, vibeCalib)];
+}
+
+// "By vibe": absolute thresholds on a 0-100 energy score (not equal thirds), so the groups
+// can be different sizes, and a library of mostly calm songs really does have few High Energy ones.
 function computeSmartPlaylists() {
-  const analyzed = songs.filter((s) => s.energy != null);
+  const analyzed = songs.filter((s) => s.feat || s.vibeOverride);
   if (analyzed.length < 3) return null;
 
-  const tempos = analyzed.filter((s) => s.tempo != null).map((s) => s.tempo);
-  const energies = analyzed.map((s) => s.energy);
-  const tMin = tempos.length ? Math.min.apply(null, tempos) : 0;
-  const tMax = tempos.length ? Math.max.apply(null, tempos) : 0;
-  const eMin = Math.min.apply(null, energies);
-  const eMax = Math.max.apply(null, energies);
-
-  const scored = analyzed.map((s) => {
-    const tNorm = s.tempo != null && tMax > tMin ? (s.tempo - tMin) / (tMax - tMin) : 0.5;
-    const eNorm = eMax > eMin ? (s.energy - eMin) / (eMax - eMin) : 0.5;
-    return { song: s, score: tNorm * 0.6 + eNorm * 0.4 };
+  const bands = { chill: [], midTempo: [], highEnergy: [] };
+  const bandKey = { chill: 'chill', mid: 'midTempo', high: 'highEnergy' };
+  const scoreFor = (s) => (s.feat ? VibeClassifier.scoreOf(s.feat, vibeCalib) : 50);
+  analyzed.forEach((s) => {
+    const v = vibeOf(s);
+    if (v) bands[bandKey[v]].push(s);
   });
-  scored.sort((a, b) => a.score - b.score);
+  bands.chill.sort((a, b) => scoreFor(a) - scoreFor(b));
+  bands.midTempo.sort((a, b) => scoreFor(a) - scoreFor(b));
+  bands.highEnergy.sort((a, b) => scoreFor(b) - scoreFor(a));
+  return bands;
+}
 
-  const n = scored.length;
-  const bandSize = Math.max(1, Math.round(n / 3));
-  const chill = scored.slice(0, bandSize).map((x) => x.song);
-  const highEnergy = scored.slice(Math.max(bandSize, n - bandSize)).map((x) => x.song);
-  const midTempo = scored.slice(bandSize, Math.max(bandSize, n - bandSize)).map((x) => x.song);
+// Re-learn the weights/thresholds from every song you've corrected.
+function relearnVibes() {
+  const samples = songs
+    .filter((s) => s.vibeOverride && s.feat)
+    .map((s) => ({ feat: s.feat, label: VIBE_KEYS.indexOf(s.vibeOverride) }));
+  vibeCalib = VibeClassifier.calibrate(samples, VibeClassifier.defaultCalib());
+  saveCalib(vibeCalib.n ? vibeCalib : null);
+  return samples.length;
+}
 
-  return { chill: chill, midTempo: midTempo, highEnergy: highEnergy };
+let statusTimer = null;
+function flashStatus(msg) {
+  const el = $('analysis-status');
+  if (!el) return;
+  el.textContent = msg;
+  el.classList.remove('hidden');
+  clearTimeout(statusTimer);
+  statusTimer = setTimeout(() => { if (!analyzing) el.classList.add('hidden'); }, 2800);
 }
 
 // "By artist": any artist with 2+ songs, matched case-insensitively.
@@ -1267,10 +1282,10 @@ function updateShuffleButtons() {
 }
 
 // ===== Song list rendering (shared by Home and playlist pages) =====
-function songRowHtml(s, manage) {
+function songRowHtml(s, manage, fixable) {
   const fav = isFavorite(s.id);
   const name = escapeHtml(s.name);
-  const artist = escapeHtml((s.artists || []).join(', ') || 'Unknown artist');
+  const artist = escapeHtml((s.artists || []).join(', ') || 'Unknown artist') + (fixable && s.vibeOverride ? ' · set by you' : '');
   return (
     '<div class="song-row" data-id="' + escapeHtml(s.id) + '">' +
     '<button class="play-hit" data-id="' + escapeHtml(s.id) + '" aria-label="Play ' + name + '">' +
@@ -1279,6 +1294,9 @@ function songRowHtml(s, manage) {
     '<button class="icon-btn heart-btn' + (fav ? ' on' : '') + '" data-id="' + escapeHtml(s.id) +
     '" aria-label="' + (fav ? 'Remove from favorites' : 'Add to favorites') + '">' +
     iconSvg(fav ? 'heartOn' : 'heart') + '</button>' +
+    (fixable
+      ? '<button class="icon-btn fix-btn" data-id="' + escapeHtml(s.id) + '" aria-label="Fix this song\'s vibe">' + iconSvg('tune') + '</button>'
+      : '') +
     (manage
       ? '<button class="icon-btn edit-btn" data-id="' + escapeHtml(s.id) + '" aria-label="Edit">' + iconSvg('edit') + '</button>' +
         '<button class="icon-btn delete-btn" data-id="' + escapeHtml(s.id) + '" aria-label="Delete">' + iconSvg('trash') + '</button>'
@@ -1292,7 +1310,8 @@ function renderSongList(container, list, key, manage, emptyHtml) {
     container.innerHTML = '<div class="empty">' + emptyHtml + '</div>';
     return;
   }
-  container.innerHTML = list.map((s) => songRowHtml(s, manage)).join('');
+  const fixable = !!key && key.indexOf('vibe:') === 0;
+  container.innerHTML = list.map((s) => songRowHtml(s, manage, fixable)).join('');
 
   container.querySelectorAll('.play-hit').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -1302,6 +1321,9 @@ function renderSongList(container, list, key, manage, emptyHtml) {
   });
   container.querySelectorAll('.heart-btn').forEach((btn) => {
     btn.addEventListener('click', () => toggleFavorite(btn.dataset.id));
+  });
+  container.querySelectorAll('.fix-btn').forEach((btn) => {
+    btn.addEventListener('click', () => openVibeFix(btn.dataset.id));
   });
   if (manage) {
     container.querySelectorAll('.delete-btn').forEach((btn) => {
@@ -1398,8 +1420,10 @@ function renderPlaylistsTab() {
       plCard('vibe:highEnergy', 'High Energy', vibes.highEnergy.length, 'H');
   } else {
     $('pl-vibe').innerHTML =
-      '<span class="hint">Chill, Mid-Tempo and High Energy playlists appear once you have 3 or more analyzed songs.</span>';
+      '<span class="hint">Chill, Mid-Tempo and High Energy playlists appear once you have 3 or more analyzed songs. Not happy with where a song lands? Open a vibe playlist and tap the sliders icon on it.</span>';
   }
+
+  $('vibe-tools').classList.toggle('hidden', songs.length === 0);
 
   document.querySelectorAll('#view-playlists .pl-card').forEach((btn) => {
     btn.addEventListener('click', () => openDetail(decodeURIComponent(btn.dataset.key)));
@@ -1595,6 +1619,94 @@ function closeForm() {
   editingId = null;
 }
 
+// ===== Fix a song's vibe =====
+let vibeFixId = null;
+
+function openVibeFix(id) {
+  const song = songs.find((s) => s.id === id);
+  if (!song) return;
+  vibeFixId = id;
+  $('vibe-song-name').textContent = song.name;
+  renderVibeFix(song);
+  $('vibe-modal').classList.remove('hidden');
+}
+
+function renderVibeFix(song) {
+  const now = vibeOf(song);
+  $('vibe-now').textContent = song.vibeOverride
+    ? 'Currently: ' + VIBE_TITLES[now] + ' (set by you)'
+    : now ? 'Currently: ' + VIBE_TITLES[now] + ' (automatic)' : 'Not analyzed yet.';
+  document.querySelectorAll('#vibe-modal .vibe-choice').forEach((b) => {
+    b.classList.toggle('current', b.dataset.vibe === now);
+  });
+  $('vibe-auto-btn').classList.toggle('hidden', !song.vibeOverride);
+
+  const diag = $('vibe-diag');
+  if (song.feat) {
+    const d = VibeClassifier.describe(song.feat, vibeCalib);
+    const bpm = song.feat.bpm ? Math.round(song.feat.bpm) + ' BPM' : 'tempo unclear';
+    diag.innerHTML =
+      'Energy score <b>' + Math.round(d.score) + '/100</b> · ' + bpm +
+      d.parts.map((p) =>
+        '<div class="vibe-bar"><span>' + p.name + '</span><span class="track"><i style="width:' + p.value + '%"></i></span></div>'
+      ).join('');
+  } else {
+    diag.textContent = '';
+  }
+}
+
+async function setVibeOverride(value) {
+  const song = songs.find((s) => s.id === vibeFixId);
+  if (!song) return;
+  song.vibeOverride = value;
+  await dbPut('songs', song);
+  const n = relearnVibes();
+  $('vibe-modal').classList.add('hidden');
+  vibeFixId = null;
+  refreshViews();
+  if (value) {
+    flashStatus(n >= 6 ? 'Saved. Learned from ' + n + ' of your corrections.' : 'Saved. ' + n + ' correction' + (n === 1 ? '' : 's') + ' so far (learning starts at 6).');
+  }
+}
+
+function wireVibeUI() {
+  document.querySelectorAll('#vibe-modal .vibe-choice').forEach((b) => {
+    b.addEventListener('click', () => setVibeOverride(b.dataset.vibe));
+  });
+  $('vibe-auto-btn').addEventListener('click', () => setVibeOverride(null));
+  $('vibe-cancel-btn').addEventListener('click', () => {
+    $('vibe-modal').classList.add('hidden');
+    vibeFixId = null;
+  });
+  $('vibe-modal').addEventListener('click', (e) => {
+    if (e.target === $('vibe-modal')) {
+      $('vibe-modal').classList.add('hidden');
+      vibeFixId = null;
+    }
+  });
+  $('reanalyze-btn').addEventListener('click', () => {
+    if (!songs.length) return;
+    songs.forEach((s) => { s.analysisVer = 0; enqueueAnalysis(s.id); });
+    flashStatus('Re-analyzing your library...');
+  });
+  $('reset-vibe-btn').addEventListener('click', async () => {
+    const corrected = songs.filter((s) => s.vibeOverride);
+    if (!corrected.length && !vibeCalib.n) {
+      flashStatus('Nothing to reset.');
+      return;
+    }
+    if (!confirm('Remove all your vibe corrections and learned tuning? Songs go back to automatic.')) return;
+    for (const s of corrected) {
+      s.vibeOverride = null;
+      await dbPut('songs', s);
+    }
+    vibeCalib = VibeClassifier.defaultCalib();
+    saveCalib(null);
+    refreshViews();
+    flashStatus('Vibe corrections reset.');
+  });
+}
+
 // ===== Now playing deck =====
 let lastSongId = null;
 let lastPlaying = null;
@@ -1669,12 +1781,15 @@ function wireUI() {
       addedAt: existing ? existing.addedAt : Date.now(),
       tempo: existing ? existing.tempo : null,
       energy: existing ? existing.energy : null,
+      feat: existing ? existing.feat || null : null,
+      analysisVer: existing ? existing.analysisVer || 0 : 0,
+      vibeOverride: existing ? existing.vibeOverride || null : null,
     };
     await dbPut('songs', song);
     closeForm();
     await loadLibrary();
     refreshViews();
-    if (song.energy == null) enqueueAnalysis(song.id);
+    if (song.analysisVer !== VibeClassifier.VERSION) enqueueAnalysis(song.id);
   });
 
   $('home-shuffle-btn').addEventListener('click', () => shuffleView('home'));
@@ -1731,11 +1846,13 @@ window.addEventListener('DOMContentLoaded', async () => {
   hydrateIcons();
   player = new Player($('audio-el'), updateNowPlayingUI);
   wireUI();
+  wireVibeUI();
   showView('home');
   await loadLibrary();
   await loadPlaylists();
   refreshViews();
-  songs.filter((s) => s.energy == null).forEach((s) => enqueueAnalysis(s.id));
+  // New classifier version (or never analyzed) -> analyze again once, in the background.
+  songs.filter((s) => s.analysisVer !== VibeClassifier.VERSION).forEach((s) => enqueueAnalysis(s.id));
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('sw.js').catch(function (err) {
       console.warn('Service worker registration failed', err);

@@ -1,5 +1,5 @@
-const CACHE_NAME = 'my-music-v4';
-const ASSETS = ['index.html', 'manifest.json', 'icon-192.png', 'icon-512.png'];
+const CACHE_NAME = 'my-music-v5';
+const ASSETS = ['index.html', 'classifier.js', 'manifest.json', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
